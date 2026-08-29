@@ -6,7 +6,8 @@
   startup is a visible defect for information we can get from the filesystem.
 ]]
 
-local uv = require("uv")
+local ffi = require("ffi")
+local uv  = require("uv")
 
 local M = {}
 
@@ -15,13 +16,20 @@ local function exists(path)
   return st ~= nil and st.type == "file"
 end
 
+-- Windows resolves a bare name against several implicit extensions and joins path elements with
+-- `\`; POSIX has neither convention (an executable is just a file with the +x bit, and PATH joins
+-- with `/`) and uses `:` rather than `;` to separate PATH's own entries.
+local is_windows = ffi.os == "Windows"
+local PATH_SEP   = is_windows and ";" or ":"
+local DIR_SEP    = is_windows and "\\" or "/"
+local EXTS       = is_windows and { ".exe", ".cmd", ".bat", "" } or { "" }
+
 --- Absolute path of `name` on PATH, or nil.
 function M.which(name)
-  local exts = { ".exe", ".cmd", ".bat", "" }
-  for dir in (os.getenv("PATH") or ""):gmatch("[^;]+") do
+  for dir in (os.getenv("PATH") or ""):gmatch("[^" .. PATH_SEP .. "]+") do
     dir = dir:gsub("[/\\]+$", "")
-    for _, ext in ipairs(exts) do
-      local full = dir .. "\\" .. name .. ext
+    for _, ext in ipairs(EXTS) do
+      local full = dir .. DIR_SEP .. name .. ext
       if exists(full) then return full end
     end
   end

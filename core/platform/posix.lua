@@ -25,6 +25,7 @@
 ]]
 
 local ffi = require("ffi")
+local uv  = require("uv")
 
 ffi.cdef [[
 void gtk_window_set_default_size(void *window, int width, int height);
@@ -92,6 +93,69 @@ end
 --- through the normal system linker, not a side-by-side loader file the way WebView2Loader.dll is.
 function M.webview_library(dir)
   return dir .. "/libwebview.so"
+end
+
+--[[
+  Starting the client, added for the Linux port (2026-08-29). This is the one genuinely new subsystem
+  in the whole port, not a translation of anything Windows already did: Wow.exe is a Windows binary,
+  so running it here means running it under Wine/Proton, and nothing about that has an equivalent to
+  carry over from core/game/launch.lua's plain uv.spawn.
+
+  umu-launcher (Open-Wine-Components/umu-launcher) is preferred over a bare `wine` invocation because
+  it is what the rest of the Linux gaming ecosystem actually converged on: Lutris made it the default
+  Proton-GE manager in February 2026, and Heroic and Bottles are built on it too. Using it means
+  reusing already-standardized Proton-version/prefix handling instead of this app maintaining its own.
+  A bare `wine` is the fallback for a machine without umu installed, against whatever prefix
+  WINEPREFIX already names.
+
+  The prefix itself has no settings screen yet — this app has no concept of "which Wine prefix" at
+  all before this — so it is read from WXL_WINEPREFIX, the same env-var-as-placeholder-setting
+  convention already used elsewhere in this codebase (WXL_SQLITE_DIR, WXL_WEBVIEW_DIR) for exactly
+  this "real setting, no UI for it yet" situation. Without it, spawn() reports why rather than
+  guessing at a prefix nobody chose.
+]]
+local tools = require("core.game.tools")
+
+local launcher_ns = {}
+M.launcher = launcher_ns
+
+--- Every real environment variable, plus WINEPREFIX (and GAMEID, for umu) layered on top. uv.spawn's
+--- own `env` option replaces the child's whole environment rather than extending the parent's, and
+--- Wine needs a real PATH/HOME/DISPLAY/XDG_RUNTIME_DIR to do anything at all — dropping those would
+--- trade "wrong prefix" for "doesn't start", not fix anything.
+local function wine_env(prefix, extra)
+  local out = {}
+  for k, v in pairs(uv.os_environ()) do out[#out + 1] = k .. "=" .. v end
+  out[#out + 1] = "WINEPREFIX=" .. prefix
+  for k, v in pairs(extra or {}) do out[#out + 1] = k .. "=" .. v end
+  return out
+end
+
+function launcher_ns.spawn(exe, cwd)
+  local prefix = os.getenv("WXL_WINEPREFIX")
+  if not prefix then
+    return nil, "no Wine prefix configured (set WXL_WINEPREFIX)"
+  end
+
+  local cmd, args, env
+  local umu = tools.which("umu-run")
+  if umu then
+    cmd, args = umu, { exe }
+    env = wine_env(prefix, { GAMEID = "umu-default" })
+  else
+    local wine = tools.which("wine")
+    if not wine then return nil, "neither umu-run nor wine is installed" end
+    cmd, args = wine, { exe }
+    env = wine_env(prefix)
+  end
+
+  return uv.spawn(cmd, {
+    args     = args,
+    cwd      = cwd,
+    env      = env,
+    detached = true,
+    stdio    = { nil, nil, nil },
+  }, function() end)
 end
 
 local window = {}

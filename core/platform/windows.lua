@@ -9,6 +9,7 @@
 
 local ffi = require("ffi")
 local bit = require("bit")
+local uv  = require("uv")
 
 ffi.cdef [[
 int SetDllDirectoryA(const char *lpPathName);
@@ -300,8 +301,6 @@ function http.download(url, dest, opts)
   return { status = r.status, bytes = done, etag = r.etag }
 end
 
-local dialog_ns = {}
-
 local function absolute(path)
   path = path:gsub("/", "\\"):gsub("\\+$", "")
   if path:match("^%a:\\") or path:match("^\\\\") then return path end
@@ -331,6 +330,21 @@ end
 function M.exit()
   ffi.cdef [[ void ExitProcess(unsigned int code); ]]
   ffi.C.ExitProcess(0)
+end
+
+--[[
+  Starting the client, moved here unchanged from core/game/launch.lua's own uv.spawn call during the
+  Linux port (2026-08-29). Detached on purpose: the game outlives the hub.
+]]
+local launcher_ns = {}
+M.launcher = launcher_ns
+
+function launcher_ns.spawn(exe, cwd)
+  return uv.spawn(exe, {
+    cwd      = cwd,
+    detached = true,
+    stdio    = { nil, nil, nil },
+  }, function() end)
 end
 
 local window = {}
