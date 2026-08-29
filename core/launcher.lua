@@ -21,7 +21,11 @@ local platform = require("core.platform")
 
 local M = {}
 
-local REPO  = "WarcraftXL/wxl-hub"
+-- The fork, not upstream: this is what the launcher checks for its own newest release, and
+-- upstream WarcraftXL/wxl-hub has never published a Linux build at all (confirmed against its real
+-- v1.0.11 release during this port) - pointed there, a Linux launcher would always correctly refuse
+-- to install anything, forever, regardless of what this fork's own CI publishes.
+local REPO  = "thejazzmann/wxl-hub"
 -- Matches build.ps1's own per-OS output name exactly (wxl-hub.exe on Windows, bare wxl-hub on
 -- Linux) and .github/workflows/build.yml's release-asset name, which is that same file uploaded
 -- unchanged -- this pattern, work()'s magic-byte check, and the CI upload step all have to agree on
