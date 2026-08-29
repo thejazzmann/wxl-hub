@@ -445,8 +445,7 @@ addEventListener('DOMContentLoaded', function () {
   --
   -- Nothing is lost by it: the database is committed per statement, and the only casualty is a
   -- partial file in TEMP that the next install overwrites anyway.
-  ffi.cdef [[ void ExitProcess(unsigned int code); ]]
-  ffi.C.ExitProcess(0)
+  require("core.platform").exit()
 end
 
 return M
