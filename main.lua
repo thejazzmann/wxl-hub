@@ -33,10 +33,15 @@ local function version()
 end
 
 local function mkdirp(path)
-  local acc
+  -- A leading "/" has to survive into the first accumulated segment, or every mkdir happens
+  -- relative to the cwd instead of at the real absolute path -- harmless on Windows, where an
+  -- absolute path's first segment is already a drive letter ("C:") that stands on its own, but a
+  -- real bug on Linux, where LOCALAPPDATA's replacement is a plain "/home/..." path and the leading
+  -- slash carries the only thing that makes it absolute.
+  local acc = path:match("^[/\\]") and "/" or nil
   for part in path:gmatch("[^/\\]+") do
-    acc = acc and (acc .. "/" .. part) or part
-    uv.fs_mkdir(acc, 493)
+    acc = acc and (acc .. part .. "/") or (part .. "/")
+    uv.fs_mkdir((acc:gsub("/$", "")), 493)
   end
 end
 
@@ -66,7 +71,17 @@ local bundled = is_bundled()
 package.path = "./?.lua;./?/init.lua;" .. package.path
 
 if bundled then
-  local root = require("core.platform").paths.data_dir()
+  -- Not core.platform.paths.data_dir(): this runs before package.path above can resolve anything,
+  -- since the files it would point at are still inside the not-yet-unpacked bundle, not on disk.
+  -- ffi is safe regardless (a LuaJIT built-in, resolved natively, not a file `require` has to find --
+  -- same reason `require("uv")`/`require("luvi")` already work above this point). Same duplication
+  -- tradeoff as core/extensions/install.lua's dumped worker functions: a real file-availability
+  -- constraint, not carelessness, so it stays inline rather than "simplified" back into a require.
+  local ffi  = require("ffi")
+  local root = (ffi.os == "Windows"
+                 and (os.getenv("LOCALAPPDATA") or os.getenv("TEMP") or ".")
+                 or  (os.getenv("XDG_DATA_HOME") or (os.getenv("HOME") .. "/.local/share"))
+               ):gsub("\\", "/")
   local hub  = root .. "/WarcraftXL/hub"
   local dst  = hub .. "/" .. version()
 

@@ -9,6 +9,7 @@
   is what tells the launcher there is nothing here to manage.
 ]]
 
+local ffi      = require("ffi")
 local uv       = require("uv")
 local platform = require("core.platform")
 
@@ -36,7 +37,7 @@ M.hub = root .. "/WarcraftXL/hub"
 --- it. A fixed path is the point: the launcher has to be able to write over it without asking anyone
 --- where it went, and the only process that could be holding it is the one being replaced.
 M.bin     = M.hub .. "/bin"
-M.hub_exe = M.bin .. "/hub.exe"
+M.hub_exe = M.bin .. (ffi.os == "Windows" and "/hub.exe" or "/hub")
 M.hub_ver = M.bin .. "/hub.version"
 
 --- Which of the two this process is.
