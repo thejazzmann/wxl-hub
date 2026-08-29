@@ -14,6 +14,7 @@
   the message loop afterwards.
 ]]
 
+local ffi      = require("ffi")
 local uv       = require("uv")
 local release  = require("core.release")
 local platform = require("core.platform")
@@ -21,7 +22,11 @@ local platform = require("core.platform")
 local M = {}
 
 local REPO  = "WarcraftXL/wxl-hub"
-local ASSET = "^wxl%-hub%.exe$"
+-- Matches build.ps1's own per-OS output name exactly (wxl-hub.exe on Windows, bare wxl-hub on
+-- Linux) and .github/workflows/build.yml's release-asset name, which is that same file uploaded
+-- unchanged -- this pattern, work()'s magic-byte check, and the CI upload step all have to agree on
+-- one name, or a launcher on one OS silently reaches for the other OS's program.
+local ASSET = ffi.os == "Windows" and "^wxl%-hub%.exe$" or "^wxl%-hub$"
 
 -- What the window is told. Written by the loop thread, read by the request handler on the same
 -- thread, so there is nothing to synchronise.
@@ -93,13 +98,21 @@ local function work(repo, asset_pattern, bin, exe, verfile, have, progress_path)
     -- The newest published release, and the program inside it. Named exactly if it is there, and
     -- otherwise the one executable it carries: this file cannot be corrected remotely, so it should
     -- not be the thing that breaks the day an asset is renamed.
+    --
+    -- "Looks like a program for this platform" has no one answer across OSes: a Windows asset always
+    -- carries ".exe", but a Linux release binary is conventionally bare -- no dot at all -- since a
+    -- release checksum/archive alongside it (checksums.txt, wxl-hub.tar.gz) is exactly what a
+    -- dotted name signals instead.
+    local is_candidate = ffi.os == "Windows"
+      and function(name) return name:lower():match("%.exe$") ~= nil end
+      or  function(name) return not name:find(".", 1, true) end
     local newest, url, size
     for _, rel in ipairs(json.decode(r.body)) do
       if not rel.draft and not rel.prerelease then
         newest = (tostring(rel.tag_name or ""):gsub("^v", ""))
         local exes = {}
         for _, a in ipairs(rel.assets or {}) do
-          if type(a.name) == "string" and a.name:lower():match("%.exe$") then
+          if type(a.name) == "string" and is_candidate(a.name) then
             exes[#exes + 1] = a
             if a.name:match(asset_pattern) then url, size = a.browser_download_url, a.size or 0 end
           end

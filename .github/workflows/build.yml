@@ -1,11 +1,16 @@
-# Builds wxl-hub.exe and publishes a release for every commit that lands on main.
+# Builds wxl-hub(.exe) for Windows and Linux, and publishes a release for every commit that lands
+# on main.
 #
-# The job is deliberately the same commands a developer runs: fetch the pinned dependencies,
-# compile-check the sources, build. Nothing here knows anything build.ps1 does not, so a green run
-# means the documented local build works, not that some parallel CI path does.
+# Each platform job is deliberately the same commands a developer on that platform runs: fetch the
+# pinned dependencies, compile-check the sources, build. Nothing here knows anything
+# Get-Deps.ps1/build.ps1 do not, so a green run means the documented local build works on that OS,
+# not that some parallel CI-only path does.
 #
 # Versioning is automatic and nothing has to be tagged by hand. The series below is the only number
-# anyone edits, and only when a release is worth calling a new one.
+# anyone edits, and only when a release is worth calling a new one. It is computed once, in its own
+# job, rather than inside each platform job: a matrixed or parallel job's own `outputs` are not
+# reliably shared across its own legs, and the version itself is pure git/date logic with no
+# platform dependency at all, so there is nothing to gain from computing it twice.
 
 name: build
 
@@ -33,51 +38,23 @@ defaults:
     # Stated rather than left to the default, because the two PowerShells disagree about native
     # programs. Windows PowerShell 5.1 turns a line written to stderr into an error record and can
     # end a script that succeeded; pwsh does not. The scripts are written to survive both, and this
-    # pins which one is being asked to run them.
+    # pins which one is being asked to run them -- on every OS: pwsh 7+ ships on both the Windows
+    # and Ubuntu runner images by default, which is the whole reason one script can target both.
     shell: pwsh
 
 jobs:
-  build:
-    # webview is compiled from source and the output is a Windows PE, so there is no cross-building
-    # this on anything else.
-    runs-on: windows-latest
-
+  # Pure git/date logic, no platform dependency, so this runs once on whichever runner is cheapest
+  # to schedule rather than being duplicated per platform.
+  version:
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
       name:    ${{ steps.v.outputs.name }}
-
     steps:
       - uses: actions/checkout@v4
         with:
           # The patch number is the commit count, which a shallow clone cannot produce.
           fetch-depth: 0
-
-      # deps\ holds four pinned binaries and none of them are committed. Caching them keeps the
-      # webview compile, which is the only slow step, off every run that did not change the pins.
-      - name: Cache vendored binaries
-        uses: actions/cache@v4
-        with:
-          path: deps/luvi/luvi-Windows-amd64-luajit-regular.exe
-          key: deps-${{ hashFiles('scripts/Get-Deps.ps1') }}
-        # Listed one path per entry below rather than as a glob, so a partially populated deps\ can
-        # never restore as a hit.
-
-      - name: Cache built webview
-        uses: actions/cache@v4
-        with:
-          path: |
-            deps/webview/webview.dll
-            deps/webview/WebView2Loader.dll
-            deps/sqlite/sqlite3.dll
-          key: deps-native-${{ hashFiles('scripts/Get-Deps.ps1') }}
-
-      - name: Fetch dependencies
-        run: .\scripts\Get-Deps.ps1
-
-      - name: Compile check
-        run: |
-          .\deps\luvi\luvi-Windows-amd64-luajit-regular.exe scripts\check
-          if ($LASTEXITCODE -ne 0) { throw "sources do not compile" }
 
       # Two identities, and they are not interchangeable.
       #
@@ -108,13 +85,93 @@ jobs:
           "name=$name"       | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "$version   $name"
 
+  build-windows:
+    needs: version
+    # webview is compiled from source, and MSVC is what produces the Windows half of it.
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # deps\ holds four pinned binaries and none of them are committed. Caching them keeps the
+      # webview compile, which is the only slow step, off every run that did not change the pins.
+      - name: Cache vendored binaries
+        uses: actions/cache@v4
+        with:
+          path: deps/luvi/luvi-Windows-amd64-luajit-regular.exe
+          key: deps-${{ hashFiles('scripts/Get-Deps.ps1') }}
+        # Listed one path per entry below rather than as a glob, so a partially populated deps\ can
+        # never restore as a hit.
+
+      - name: Cache built webview
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/webview/webview.dll
+            deps/webview/WebView2Loader.dll
+            deps/sqlite/sqlite3.dll
+          key: deps-native-${{ hashFiles('scripts/Get-Deps.ps1') }}
+
+      - name: Fetch dependencies
+        run: .\scripts\Get-Deps.ps1
+
+      - name: Compile check
+        run: |
+          .\deps\luvi\luvi-Windows-amd64-luajit-regular.exe scripts\check
+          if ($LASTEXITCODE -ne 0) { throw "sources do not compile" }
+
       - name: Build
-        run: .\build.ps1 -Compile -Release ${{ steps.v.outputs.version }}
+        run: .\build.ps1 -Compile -Release ${{ needs.version.outputs.version }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wxl-hub-${{ steps.v.outputs.version }}
+          name: wxl-hub-${{ needs.version.outputs.version }}
           path: build/wxl-hub.exe
+          if-no-files-found: error
+
+  build-linux:
+    needs: version
+    # A pinned version, not -latest: which GTK/WebKitGTK dev packages are even available under
+    # those names is an Ubuntu-release-specific fact (confirmed directly against a 24.04 machine
+    # during the port), and a floating tag can move that out from under this job with no warning.
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # GTK4 + the modern WebKitGTK API (webview's own CMake prefers webkitgtk-6.0, falling back to
+      # webkit2gtk-4.1 -- see cmake/webview.cmake in the vendored source, not chosen here), plus curl
+      # for platform.http. cmake/pkg-config/git are the only build tools not already on this image.
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libcurl4-openssl-dev cmake pkg-config
+
+      - name: Cache vendored binaries
+        uses: actions/cache@v4
+        with:
+          path: deps/luvi/luvi-Linux-x86_64-luajit-regular
+          key: deps-linux-${{ hashFiles('scripts/Get-Deps.ps1') }}
+
+      - name: Cache built webview
+        uses: actions/cache@v4
+        with:
+          path: deps/webview/libwebview.so
+          key: deps-native-linux-${{ hashFiles('scripts/Get-Deps.ps1') }}
+
+      - name: Fetch dependencies
+        run: ./scripts/Get-Deps.ps1
+
+      - name: Compile check
+        run: |
+          ./deps/luvi/luvi-Linux-x86_64-luajit-regular scripts/check
+          if ($LASTEXITCODE -ne 0) { throw "sources do not compile" }
+
+      - name: Build
+        run: ./build.ps1 -Compile -Release ${{ needs.version.outputs.version }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wxl-hub-linux-${{ needs.version.outputs.version }}
+          path: build/wxl-hub
           if-no-files-found: error
 
   # Every commit on main becomes a release, tag included. The tag is created by this job from the
@@ -126,8 +183,12 @@ jobs:
   # building updates nobody is ever offered. Flip `prerelease` to true below if you would rather
   # each build be held back until you promote it: everything stays automatic and shipping becomes
   # one switch on the release page.
+  #
+  # Needs both platform builds, not just Windows: a release is now a release for both, and shipping
+  # one OS's update while the other silently fell behind is exactly the kind of drift the fork/port
+  # plan's "keep parity simple to maintain" goal exists to prevent.
   release:
-    needs: build
+    needs: [version, build-windows, build-linux]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # A job's permissions replace the workflow's rather than adding to them, so `contents: write`
@@ -150,10 +211,13 @@ jobs:
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ needs.build.outputs.version }}
-          name: ${{ needs.build.outputs.name }}
-          # The asset name is a contract: core/launcher.lua looks for wxl-hub.exe on the newest
-          # published release and has nothing to install if it is not there.
-          files: wxl-hub.exe
+          tag_name: v${{ needs.version.outputs.version }}
+          name: ${{ needs.version.outputs.name }}
+          # The asset names are a contract: core/launcher.lua looks for wxl-hub.exe on Windows and
+          # bare wxl-hub on Linux on the newest published release, and has nothing to install for
+          # whichever platform's name does not appear here.
+          files: |
+            wxl-hub.exe
+            wxl-hub
           generate_release_notes: true
           prerelease: false
