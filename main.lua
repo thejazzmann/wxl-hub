@@ -66,7 +66,7 @@ local bundled = is_bundled()
 package.path = "./?.lua;./?/init.lua;" .. package.path
 
 if bundled then
-  local root = (os.getenv("LOCALAPPDATA") or os.getenv("TEMP")):gsub("\\", "/")
+  local root = require("core.platform").paths.data_dir()
   local hub  = root .. "/WarcraftXL/hub"
   local dst  = hub .. "/" .. version()
 

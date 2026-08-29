@@ -89,6 +89,25 @@ function M.exit()
   ffi.C._exit(0)
 end
 
+--[[
+  Where scratch files and the hub's own persistent data go, added for the Linux port (2026-08-29) —
+  see core/platform/windows.lua's matching comment for the five (plus two) call sites this replaces.
+  Standard POSIX/XDG conventions, not invented: TMPDIR is the POSIX environment variable for "the
+  temp directory", falling back to /tmp same as every other POSIX tool; XDG_DATA_HOME (falling back to
+  ~/.local/share) is the XDG Base Directory Specification's answer to "where does an application's own
+  persistent, non-config data go" — the same category LOCALAPPDATA answers on Windows.
+]]
+local paths_ns = {}
+M.paths = paths_ns
+
+function paths_ns.temp_dir()
+  return os.getenv("TMPDIR") or "/tmp"
+end
+
+function paths_ns.data_dir()
+  return os.getenv("XDG_DATA_HOME") or (os.getenv("HOME") .. "/.local/share")
+end
+
 --- No DLL-search-path dance needed: the .so resolves its own dependencies (GTK, WebKitGTK, ...)
 --- through the normal system linker, not a side-by-side loader file the way WebView2Loader.dll is.
 function M.webview_library(dir)

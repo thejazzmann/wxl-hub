@@ -333,6 +333,28 @@ function M.exit()
 end
 
 --[[
+  Where scratch files and the hub's own persistent data go, consolidated here during the Linux port
+  (2026-08-29) from five call sites (core/jobs.lua, core/launcher.lua,
+  core/extensions/{install,boot}.lua, modules/workspace/models/deploy.lua) that each independently
+  read TEMP/TMP, plus core/release.lua and main.lua's own separate LOCALAPPDATA lookups — the same
+  two small chains, retyped five and two times respectively, one of which (main.lua's) had no "."
+  fallback at all and would have raised outright with neither variable set. Consolidating fixes that
+  as a side effect, not a deliberate behaviour change: LOCALAPPDATA/TEMP are for all practical purposes
+  always set on a real Windows install, so this was never reachable, but there is no reason for the
+  safe and unsafe versions to keep disagreeing once there is only one version.
+]]
+local paths_ns = {}
+M.paths = paths_ns
+
+function paths_ns.temp_dir()
+  return (os.getenv("TEMP") or os.getenv("TMP") or "."):gsub("[/\\]+$", "")
+end
+
+function paths_ns.data_dir()
+  return (os.getenv("LOCALAPPDATA") or os.getenv("TEMP") or "."):gsub("\\", "/")
+end
+
+--[[
   Starting the client, moved here unchanged from core/game/launch.lua's own uv.spawn call during the
   Linux port (2026-08-29). Detached on purpose: the game outlives the hub.
 ]]

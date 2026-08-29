@@ -14,8 +14,9 @@
   the message loop afterwards.
 ]]
 
-local uv      = require("uv")
-local release = require("core.release")
+local uv       = require("uv")
+local release  = require("core.release")
+local platform = require("core.platform")
 
 local M = {}
 
@@ -170,7 +171,7 @@ end
 --- Everything the worker needs, in one place, so the path with a window and the path without one
 --- cannot end up disagreeing about what they are installing.
 local function work_args()
-  local progress = ((os.getenv("TEMP") or "."):gsub("[/\\]+$", "")) .. "/wxl-launcher.progress"
+  local progress = platform.paths.temp_dir() .. "/wxl-launcher.progress"
   -- `have` is empty rather than nil on a machine with nothing installed. A nil in the middle of an
   -- argument list truncates it, and the worker would be handed no progress path at all.
   return REPO, ASSET, release.bin, release.hub_exe, release.hub_ver, M.installed() or "", progress

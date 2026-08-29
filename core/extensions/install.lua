@@ -10,9 +10,10 @@
   and only then swapped in. An install that fails half way leaves the previous one exactly as it was.
 ]]
 
-local uv    = require("uv")
-local jobs  = require("core.jobs")
-local db    = require("core.base.db")
+local uv       = require("uv")
+local jobs     = require("core.jobs")
+local db       = require("core.base.db")
+local platform = require("core.platform")
 
 local M = {}
 
@@ -217,7 +218,7 @@ local function worker(args_json, progress_path)
 end
 
 local function scratch()
-  return (os.getenv("TEMP") or os.getenv("TMP") or "."):gsub("[/\\]+$", "")
+  return platform.paths.temp_dir()
 end
 
 --- Queue an install. `row` is a catalogue row; `client` the validated client folder.

@@ -9,7 +9,8 @@
   is what tells the launcher there is nothing here to manage.
 ]]
 
-local uv = require("uv")
+local uv       = require("uv")
+local platform = require("core.platform")
 
 local M = {}
 
@@ -27,7 +28,7 @@ M.version = slurp("RELEASE") or "dev"
 --- True when running from a tree the executable unpacked, rather than from a checkout.
 M.installed = M.build ~= nil
 
-local root = (os.getenv("LOCALAPPDATA") or os.getenv("TEMP") or "."):gsub("\\", "/")
+local root = platform.paths.data_dir()
 
 M.hub = root .. "/WarcraftXL/hub"
 

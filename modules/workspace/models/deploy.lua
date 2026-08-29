@@ -21,6 +21,7 @@
 
 local jobs     = require("core.jobs")
 local mediator = require("core.base.mediator")
+local platform = require("core.platform")
 
 local M = {}
 
@@ -155,7 +156,7 @@ function M.start(path, after)
       client  = (path:gsub("[/\\]+$", "")),
       library = AS_LIBRARY,
       patcher = AS_PATCHER,
-      temp    = ((os.getenv("TEMP") or "."):gsub("[/\\]+$", "")),
+      temp    = platform.paths.temp_dir(),
     },
     on_settle = function(job)
       local notify = require("core.notify")
