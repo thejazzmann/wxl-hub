@@ -168,14 +168,24 @@ if (Need $webview) {
         # assuming it's needed -- an already-fixed tag will simply not match $needle below).
         Step '  patching a known 0.12.0 GTK bug (set_size always fails; fixed upstream, unreleased)'
         $webviewH = Join-Path $work 'core/include/webview/webview.h'
-        $needle = @'
+
+        # Normalised to LF on both sides before comparing, not just written as LF here: *.ps1 files
+        # are forced to CRLF on checkout by this repo's own .gitattributes (needed for Windows tools
+        # that care), so $needle/$replacement arrive with CRLF line endings on any real git checkout
+        # regardless of what they look like in this source file -- while webview's own header, cloned
+        # fresh from its own repository, is LF-only. A raw containment check between the two silently
+        # never matches, on every platform, the moment this script itself is freshly checked out
+        # rather than just sitting on disk already -- caught by an actual CI run failing where every
+        # local test (which only ever ran against a working copy, never a fresh clone of this
+        # repository) passed.
+        $needle = (@'
     } else if (hints == WEBVIEW_HINT_MAX) {
       gtk_compat::window_set_max_size(GTK_WINDOW(m_window), width, height);
     }
     return error_info{WEBVIEW_ERROR_INVALID_ARGUMENT, "Invalid hint"};
   }
-'@
-        $replacement = @'
+'@ -replace "`r`n", "`n")
+        $replacement = (@'
     } else if (hints == WEBVIEW_HINT_MAX) {
       gtk_compat::window_set_max_size(GTK_WINDOW(m_window), width, height);
     } else {
@@ -183,8 +193,8 @@ if (Need $webview) {
     }
     return {};
   }
-'@
-        $content = Get-Content $webviewH -Raw
+'@ -replace "`r`n", "`n")
+        $content = (Get-Content $webviewH -Raw) -replace "`r`n", "`n"
         if ($content -notlike "*$needle*") {
             throw "webview $WEBVIEW_TAG's set_size_impl didn't match the expected pre-patch text -- check whether a newer tag already fixed this before pinning past it"
         }
