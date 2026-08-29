@@ -199,9 +199,19 @@ function M.serve(port, token, opts)
     local idx = flavour.index_at(boot.elapsed(), seed)
     local step, done, total = boot.phase()
     if idx == shown.idx and step == shown.step and done == shown.done then return res:nothing() end
+
+    local body = view.render("flavourprogress", { step = step, done = done, total = total })
+    -- The flavour line changes far less often than the step text driving this same poll (once per
+    -- flavour.INTERVAL_MS versus once per catalogue item), so it only rides along as an
+    -- out-of-band fragment on the polls where it actually changed, rather than being rebuilt every
+    -- time regardless — see splash.etlua's own comment on why that mattered.
+    if idx ~= shown.idx then
+      body = ('<div id="flavourline" hx-swap-oob="true">%s</div>%s')
+               :format(view.render("flavourline", { line = flavour.lines[idx] }), body)
+    end
+
     shown.idx, shown.step, shown.done = idx, step, done
-    res:html(view.render("flavour",
-                         { line = flavour.lines[idx], step = step, done = done, total = total }))
+    res:html(body)
   end)
 
   -- Registered here rather than in a module because more than one of them starts jobs, and the
