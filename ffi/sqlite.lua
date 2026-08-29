@@ -48,12 +48,14 @@ int sqlite3_changes(sqlite3 *db);
 const char *sqlite3_libversion(void);
 ]]
 
-ffi.cdef [[
-int SetDllDirectoryA(const char *lpPathName);
-unsigned long GetCurrentDirectoryA(unsigned long nBufferLength, char *lpBuffer);
-]]
-
-local kernel32 = ffi.load("kernel32")
+local kernel32
+if ffi.os == "Windows" then
+  ffi.cdef [[
+  int SetDllDirectoryA(const char *lpPathName);
+  unsigned long GetCurrentDirectoryA(unsigned long nBufferLength, char *lpBuffer);
+  ]]
+  kernel32 = ffi.load("kernel32")
+end
 
 local OK, ROW, DONE = 0, 100, 101
 local OPEN_READWRITE, OPEN_CREATE = 0x00000002, 0x00000004
@@ -82,9 +84,17 @@ local function absolute(path)
   return ffi.string(buf, n) .. "\\" .. path
 end
 
---- Load sqlite3.dll. Absolute paths for the same reason as the webview binding: SetDllDirectory
--- removes the cwd from the search path, so a relative load afterwards silently stops resolving.
+--- Load sqlite3. On Windows this is the vendored sqlite3.dll, found the same way the webview binding
+-- finds its DLL (absolute path, SetDllDirectory first — see the comment on ffi/webview.lua's old
+-- copy of this, now in core/platform/windows.lua). On Linux there is nothing to vendor or search
+-- for: `ffi.load("sqlite3")` already applies the standard `libsqlite3.so` naming convention itself,
+-- and every mainstream distro ships the runtime library already.
 function M.setup(dir)
+  if ffi.os ~= "Windows" then
+    C = ffi.load("sqlite3")
+    return M
+  end
+
   dir = absolute(dir or os.getenv("WXL_SQLITE_DIR") or "deps/sqlite")
   if kernel32.SetDllDirectoryA(dir) == 0 then
     error("sqlite: SetDllDirectory failed for " .. dir)
