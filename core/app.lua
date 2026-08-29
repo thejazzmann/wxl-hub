@@ -427,6 +427,18 @@ addEventListener('DOMContentLoaded', function () {
     print("the server did not come up in time, showing whatever the browser makes of that")
   end
 
+  -- GTK4 only, and not cosmetic: gtk_window_set_default_size() (what webview's GTK backend calls
+  -- for a plain width/height, since GTK4 dropped gtk_window_resize() entirely) only ever takes
+  -- effect the next time a window is *shown* -- confirmed the hard way this session, testing every
+  -- other order (re-asserting the size synchronously in the wxlReady handler, from a GLib idle
+  -- callback so GTK's own layout pass runs first, from a fresh hide/show cycle) and finding every
+  -- one still landed at GTK's own tiny default once the window had already been shown once before.
+  -- Windows has no such restriction: WebView2 can resize a window that is already visible, which is
+  -- why staying hidden until wxlReady fires (right below, unchanged) works fine there and is what
+  -- actually avoids a flash of unstyled content. On GTK4 the size has to be locked in at *this*
+  -- show call, before the page starts loading, or it never applies at all.
+  if ffi.os ~= "Windows" then win:show() end
+
   win:navigate(("http://127.0.0.1:%d/?token=%s"):format(port, token))
   print(("navigating to 127.0.0.1:%d"):format(port))
 
