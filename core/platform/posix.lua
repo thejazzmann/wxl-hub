@@ -11,9 +11,12 @@
   * Window **position** save/restore has no portable GTK4 replacement. GTK4 removed
     gtk_window_get_position/move outright — deliberately, because Wayland compositors (not the
     application) own window placement, and there is no cross-compositor way for an app to ask "where
-    am I" or "put me there". Size and maximised state are still real and saved below; position is not
-    attempted rather than faked with an X11-only escape hatch that would silently do nothing under
-    Wayland.
+    am I" or "put me there". Size and maximised state are still real and saved below; position is
+    reported as a fixed (0, 0) sentinel rather than faked with an X11-only escape hatch that would
+    silently do nothing under Wayland — core/ui/geometry.lua requires x/y/w/h as real numbers with no
+    per-platform allowance, so this is what keeps size/maximised restore genuinely working instead of
+    every save silently failing (or throwing — see window.placement's own comment for the exact crash
+    a first version of this hit).
   * Per-window **icon** and **background colour** have no GTK4 API either — GTK4 dropped
     gtk_window_set_icon* in favour of desktop-file/icon-theme icons, and a solid background needs a
     CSS provider wired to the window's style context, not a one-line call. Both are cosmetic, not
@@ -29,6 +32,8 @@ void gtk_window_maximize(void *window);
 void gtk_window_unmaximize(void *window);
 int  gtk_window_is_maximized(void *window);
 void gtk_widget_set_visible(void *widget, int visible);
+int  gtk_widget_get_width(void *widget);
+int  gtk_widget_get_height(void *widget);
 
 /*
   GtkFileDialog (GTK >= 4.10), not the older GtkFileChooserNative: that one is deprecated in this
@@ -102,10 +107,23 @@ function window.hide(hwnd)
   if hwnd ~= nil then gtk.gtk_widget_set_visible(hwnd, 0) end
 end
 
---- Size and maximised state only — see the file header for why position isn't here.
+--- Size and maximised state are real; x/y are a fixed (0, 0) sentinel, not the window's actual
+--- position — see the file header for why GTK4 genuinely has no getter for that. core/ui/geometry.lua
+--- treats all five fields as required numbers (it has no other caller, Windows always has real ones),
+--- so this pins the two that can't be known instead of returning them as nil, which is what actually
+--- crashed here the first time this shipped: geometry.lua:49 does `g.w < MIN_W` unconditionally,
+--- so a missing w (not just a missing x/y) took the whole save path down, not merely "position didn't
+--- restore." Restoring a saved size to (0, 0) just leaves the window wherever the window manager's own
+--- default placement puts it — a real behavior difference, not a crash, and the one available under
+--- Wayland regardless of what this file does.
 function window.placement(hwnd)
   if hwnd == nil then return nil end
-  return { maximised = gtk.gtk_window_is_maximized(hwnd) ~= 0 }
+  return {
+    x = 0, y = 0,
+    w = gtk.gtk_widget_get_width(hwnd),
+    h = gtk.gtk_widget_get_height(hwnd),
+    maximised = gtk.gtk_window_is_maximized(hwnd) ~= 0,
+  }
 end
 
 function window.place(hwnd, g)

@@ -395,6 +395,15 @@ function M.run()
   -- it reports at the three moments the answer can have changed: a document arrived, a drag or a
   -- resize came to rest, and the window lost focus, which is what happens on the way to closing it.
   win:init([[
+// Without this, a rejected promise's default console report is the unhelpful "[object Object]" —
+// true of every binding call in Window:bind, since a Lua error there is deliberately turned into a
+// rejection rather than left to unwind through C. Surfacing the real message/stack is what actually
+// found core/ui/geometry.lua's crash during the Linux port; kept because the next one won't announce
+// itself any louder than that did.
+addEventListener('unhandledrejection', function (e) {
+  var r = e.reason;
+  console.error('unhandled rejection: ' + (r && (r.stack || r.message || JSON.stringify(r)) || String(r)));
+});
 addEventListener('DOMContentLoaded', function () {
   var lit = function () { document.documentElement.classList.add('wxl-shown') };
   window.wxlReady ? wxlReady().then(lit, lit) : lit();
