@@ -78,7 +78,12 @@ walk(root)
 ]]
 local ALLOWED = {
   base       = { base = true },
-  game       = { game = true },
+  -- [""] added during the Linux port, 2026-08-29: core.platform is exactly the kind of
+  -- shared-services-layer module extensions/ and ui/ were already allowed to reach (same category as
+  -- core.release), not a game-specific concern -- game/ needing real cross-platform infrastructure is
+  -- a genuine consequence of this app running on more than one OS now, not a boundary that should be
+  -- routed around.
+  game       = { game = true, [""] = true },
   extensions = { base = true, extensions = true, [""] = true },
   ui         = { base = true, ui = true, extensions = true, [""] = true },
 }

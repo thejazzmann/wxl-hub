@@ -9,8 +9,9 @@
   it, and the hub has no business staying alive to babysit a process it does not own.
 ]]
 
-local uv     = require("uv")
-local client = require("core.game.client")
+local uv       = require("uv")
+local client   = require("core.game.client")
+local platform = require("core.platform")
 
 local M = {}
 
@@ -56,14 +57,10 @@ function M.start(path, opts)
     cleared = M.clear_client_cache(report.path)
   end
 
-  local handle, err = uv.spawn(report.path .. "/Wow.exe", {
-    cwd      = report.path,
-    -- Without this the client dies with the hub, which is the opposite of launching it.
-    detached = true,
-    -- Nothing is read back, and an inherited console would keep a handle open on a process we are
-    -- about to stop watching.
-    stdio    = { nil, nil, nil },
-  }, function() end)
+  -- What actually runs the exe is platform-specific (a plain process on Windows, a Wine/Proton
+  -- invocation on Linux, since Wow.exe is a Windows binary either way) — see
+  -- core/platform/{windows,posix}.lua's launcher.spawn.
+  local handle, err = platform.launcher.spawn(report.path .. "/Wow.exe", report.path)
 
   if not handle then
     return { ok = false, why = "the client would not start: " .. tostring(err) }

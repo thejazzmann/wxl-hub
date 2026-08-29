@@ -1,14 +1,19 @@
-﻿# Builds wxl-hub.exe: a luvi binary with the application zipped onto the end.
+# Builds wxl-hub(.exe): a luvi binary with the application zipped onto the end.
 #
-# Only what the app needs is staged. Bundling the repo as-is would pull in deps\luvi (5.6 MB of
-# runtime we are already using as the container) and the .lib files, which nothing loads.
+# Only what the app needs is staged. Bundling the repo as-is would pull in deps\luvi (the runtime we
+# are already using as the container) and, on Windows, the .lib files nothing loads.
 #
-#   .\build.ps1              -> build\wxl-hub.exe
+#   .\build.ps1              -> build/wxl-hub(.exe)
 #   .\build.ps1 -Compile     -> bytecode-compiled, smaller and faster to start
 #   .\build.ps1 -Run         -> build, then launch it
 #
 # -Release is what the build calls itself. The launcher compares that against the newest published
 # release to decide whether to install it, so a build left at the default advertises itself as dev.
+#
+# Cross-platform (pwsh 7+, Windows or Linux) since the Linux port, 2026-08-29. The parts that
+# genuinely differ are the icon/GUI-subsystem PE surgery (Windows-only: there is no such format to
+# edit on an ELF output) and which native libraries get staged; everything else -- staging the
+# application itself, invoking luvi, reporting the result -- is identical either way.
 
 param(
     [switch]$Compile,
@@ -22,11 +27,13 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-. (Join-Path $root 'scripts\Native.ps1')
+. (Join-Path $root 'scripts/Native.ps1')
 
-$luvi = Join-Path $root 'deps\luvi\luvi-Windows-amd64-luajit-regular.exe'
-if (-not (Test-Path $luvi)) { throw "missing luvi: $luvi" }
+$luviAsset = if ($IsLinux) { 'luvi-Linux-x86_64-luajit-regular' } else { 'luvi-Windows-amd64-luajit-regular.exe' }
+$luvi = Join-Path $root "deps/luvi/$luviAsset"
+if (-not (Test-Path $luvi)) { throw "missing luvi: $luvi (run scripts/Get-Deps.ps1 first)" }
 
+if ($IsWindows) {
 Add-Type -Namespace Win32 -Name Res -MemberDefinition @'
 [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
 public static extern IntPtr BeginUpdateResource(string pFileName, bool bDeleteExistingResources);
@@ -36,8 +43,11 @@ public static extern bool UpdateResource(IntPtr hUpdate, IntPtr lpType, IntPtr l
 [DllImport("kernel32.dll", SetLastError=true)]
 public static extern bool EndUpdateResource(IntPtr hUpdate, bool fDiscard);
 '@
+}
 
-# Writes RT_ICON + RT_GROUP_ICON into a PE.
+# Writes RT_ICON + RT_GROUP_ICON into a PE. Windows only: there is no equivalent resource section on
+# an ELF binary, and a Linux desktop points at an icon file by path (see the .desktop block below)
+# rather than embedding one in the executable at all.
 #
 # This must run on a plain luvi binary, never on the finished bundle: UpdateResource rewrites the
 # section table and moves the end of the file, and luvi's zip is appended there and located from the
@@ -79,7 +89,8 @@ function Set-ExeIcon($exe, $icoPath) {
     if (-not [Win32.Res]::EndUpdateResource($h, $false)) { throw "EndUpdateResource failed" }
 }
 
-# Flips the PE subsystem to WINDOWS_GUI so no console appears.
+# Flips the PE subsystem to WINDOWS_GUI so no console appears. Windows only, for the same reason as
+# Set-ExeIcon above.
 #
 # A two-byte in-place write, which is why it is safe to do after the zip has been appended: nothing
 # moves and no offset changes.
@@ -104,8 +115,25 @@ function Set-ExeGuiSubsystem($exe) {
     } finally { $fs.Dispose() }
 }
 
-$stage = Join-Path $root 'build\stage'
-$out   = Join-Path $root 'build\wxl-hub.exe'
+# The Linux equivalent of "no console, a real icon, findable from a menu": a .desktop file pointing
+# at the built binary and a plain PNG (no PE resource section to embed one into, and no reason to --
+# freedesktop icon lookup works by path/theme name, not by asking the executable). Not installed
+# anywhere by this script; that is a packaging-step decision, not a build one.
+function Write-DesktopFile($binPath, $iconPath, $dest) {
+    $lines = @(
+        '[Desktop Entry]',
+        'Type=Application',
+        'Name=WarcraftXL Hub',
+        "Exec=$binPath",
+        "Icon=$iconPath",
+        'Terminal=false',
+        'Categories=Game;'
+    )
+    Set-Content -Path $dest -Value $lines -Encoding utf8 -NoNewline:$false
+}
+
+$stage = Join-Path $root 'build/stage'
+$out   = Join-Path $root ("build/wxl-hub" + $(if ($IsWindows) { '.exe' } else { '' }))
 
 if (Test-Path (Join-Path $root 'build')) { Remove-Item -Recurse -Force (Join-Path $root 'build') }
 New-Item -ItemType Directory -Force $stage | Out-Null
@@ -134,22 +162,30 @@ Stage 'utils'
 Stage 'modules'
 Stage 'views'
 Stage 'assets'
-Stage 'deps\lua'
-Stage 'deps\htmx\htmx.min.js'
+Stage 'deps/lua'
+Stage 'deps/htmx/htmx.min.js'
 
-# Native libraries ride inside the zip and are written out on first launch; LoadLibrary cannot read
-# them from an archive.
-Stage 'deps\webview\webview.dll'
-Stage 'deps\webview\WebView2Loader.dll'
-Stage 'deps\sqlite\sqlite3.dll'
+# Native libraries ride inside the zip and are written out on first launch; LoadLibrary/dlopen cannot
+# read them from an archive. Windows stages three; Linux only ever needed to fetch one of them in the
+# first place (see scripts/Get-Deps.ps1's own comments on why sqlite and WebView2Loader are
+# Windows-only dependencies, not just Windows-only staging here).
+if ($IsWindows) {
+    Stage 'deps/webview/webview.dll'
+    Stage 'deps/webview/WebView2Loader.dll'
+    Stage 'deps/sqlite/sqlite3.dll'
+} else {
+    Stage 'deps/webview/libwebview.so'
+}
 
 # Development leftovers must never ship.
 Get-ChildItem $stage -Recurse -Include *.db, *.db-wal, *.db-shm | Remove-Item -Force
 
-# luvi copies the binary it is *running as* to make the output, so the icon has to be on that copy.
-$branded = Join-Path $root 'build\luvi-branded.exe'
+# luvi copies the binary it is *running as* to make the output, so the icon has to be on that copy
+# (Windows) before the zip is appended.
+$branded = Join-Path $root ("build/luvi-branded" + $(if ($IsWindows) { '.exe' } else { '' }))
 Copy-Item $luvi $branded -Force
-Set-ExeIcon $branded (Join-Path $root 'assets\logo.ico')
+if ($IsWindows) { Set-ExeIcon $branded (Join-Path $root 'assets/logo.ico') }
+if ($IsLinux)   { & chmod +x $branded }
 
 $luviArgs = @($stage, '--output', $out)
 if ($Compile) { $luviArgs += '--compile' }
@@ -157,21 +193,39 @@ if ($Compile) { $luviArgs += '--compile' }
 # Quiet: luvi lists every file it zips, which is a hundred lines nobody reads unless it fails.
 Invoke-Native -What 'luvi' -Exe $branded -Arguments $luviArgs -Quiet
 Remove-Item $branded -Force
+if ($IsLinux) { & chmod +x $out }
 
-$was = Set-ExeGuiSubsystem $out
+$was = if ($IsWindows) { Set-ExeGuiSubsystem $out } else { $null }
+
+if ($IsLinux) {
+    $desktopPath = Join-Path $root 'build/wxl-hub.desktop'
+    Write-DesktopFile $out (Join-Path $root 'assets/logo.png') $desktopPath
+}
 
 $size = (Get-Item $out).Length
 Write-Output ''
 Write-Output ("  {0}" -f $out)
 Write-Output ("  {0:N1} MB   build {1}   release {2}" -f ($size / 1MB), $version, $Release)
-Write-Output ("  icon embedded, subsystem {0} -> 2 (GUI, no console)" -f $was)
-Write-Output ''
-Write-Output '  One file, two roles, told apart by where it runs from. Kept where the user put it,'
-Write-Output '  it is the launcher; written by that launcher to'
-Write-Output '  %LOCALAPPDATA%\WarcraftXL\hub\bin\hub.exe, it is the hub.'
-Write-Output ''
-Write-Output ("  Either way it unpacks to %LOCALAPPDATA%\WarcraftXL\hub\{0}\ and runs from" -f $version)
-Write-Output '  there. With no console attached, both write to hub.log one level above that.'
+
+if ($IsWindows) {
+    Write-Output ("  icon embedded, subsystem {0} -> 2 (GUI, no console)" -f $was)
+    Write-Output ''
+    Write-Output '  One file, two roles, told apart by where it runs from. Kept where the user put it,'
+    Write-Output '  it is the launcher; written by that launcher to'
+    Write-Output '  %LOCALAPPDATA%\WarcraftXL\hub\bin\hub.exe, it is the hub.'
+    Write-Output ''
+    Write-Output ("  Either way it unpacks to %LOCALAPPDATA%\WarcraftXL\hub\{0}\ and runs from" -f $version)
+    Write-Output '  there. With no console attached, both write to hub.log one level above that.'
+} else {
+    Write-Output ("  {0}  (a .desktop file pointing at it, for a menu entry)" -f (Split-Path -Leaf $desktopPath))
+    Write-Output ''
+    Write-Output '  Same one-file, two-role split as Windows: kept where the user put it, it is the'
+    Write-Output '  launcher; written by that launcher to $XDG_DATA_HOME/WarcraftXL/hub/bin/hub, it is'
+    Write-Output '  the hub (falling back to ~/.local/share when XDG_DATA_HOME is unset).'
+    Write-Output ''
+    Write-Output ("  Either way it unpacks to that same directory's {0}/ and runs from there." -f $version)
+    Write-Output '  Both write to hub.log one level above that.'
+}
 
 if ($Run) { & $out }
 

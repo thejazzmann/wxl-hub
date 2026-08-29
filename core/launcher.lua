@@ -14,13 +14,23 @@
   the message loop afterwards.
 ]]
 
-local uv      = require("uv")
-local release = require("core.release")
+local ffi      = require("ffi")
+local uv       = require("uv")
+local release  = require("core.release")
+local platform = require("core.platform")
 
 local M = {}
 
-local REPO  = "WarcraftXL/wxl-hub"
-local ASSET = "^wxl%-hub%.exe$"
+-- The fork, not upstream: this is what the launcher checks for its own newest release, and
+-- upstream WarcraftXL/wxl-hub has never published a Linux build at all (confirmed against its real
+-- v1.0.11 release during this port) - pointed there, a Linux launcher would always correctly refuse
+-- to install anything, forever, regardless of what this fork's own CI publishes.
+local REPO  = "thejazzmann/wxl-hub"
+-- Matches build.ps1's own per-OS output name exactly (wxl-hub.exe on Windows, bare wxl-hub on
+-- Linux) and .github/workflows/build.yml's release-asset name, which is that same file uploaded
+-- unchanged -- this pattern, work()'s magic-byte check, and the CI upload step all have to agree on
+-- one name, or a launcher on one OS silently reaches for the other OS's program.
+local ASSET = ffi.os == "Windows" and "^wxl%-hub%.exe$" or "^wxl%-hub$"
 
 -- What the window is told. Written by the loop thread, read by the request handler on the same
 -- thread, so there is nothing to synchronise.
@@ -53,6 +63,7 @@ local function work(repo, asset_pattern, bin, exe, verfile, have, progress_path)
   local json = require("deps.lua.json")
   local http = require("ffi.winhttp")
   local uv   = require("uv")
+  local ffi  = require("ffi")
 
   local last = 0
   local function say(phase, done, total)
@@ -66,11 +77,19 @@ local function work(repo, asset_pattern, bin, exe, verfile, have, progress_path)
     end
   end
 
+  -- A leading "/" has to survive into the first accumulated segment, or every mkdir happens
+  -- relative to the cwd instead of at the real absolute path (harmless on Windows, where an
+  -- absolute path already starts with a drive letter that stands on its own as a first segment;
+  -- a real bug on Linux, where the path this is actually called with is a plain "/home/..." one and
+  -- silently created a stray, empty "home/<user>/..." tree relative to wherever the process happened
+  -- to be running from -- caught during the Linux port, 2026-08-29, by finding exactly that tree
+  -- sitting in a real unpack directory it had no business being in).
   local function mkdirs(dir)
-    local acc = ""
+    local acc = dir:match("^[/\\]") and "/" or ""
     for part in dir:gmatch("[^/\\]+") do
-      acc = acc == "" and part or (acc .. "/" .. part)
-      if not acc:match("^%a:$") then uv.fs_mkdir(acc, tonumber("755", 8)) end
+      acc = acc .. part .. "/"
+      local d = acc:gsub("/$", "")
+      if not d:match("^%a:$") then uv.fs_mkdir(d, tonumber("755", 8)) end
     end
   end
 
@@ -83,13 +102,21 @@ local function work(repo, asset_pattern, bin, exe, verfile, have, progress_path)
     -- The newest published release, and the program inside it. Named exactly if it is there, and
     -- otherwise the one executable it carries: this file cannot be corrected remotely, so it should
     -- not be the thing that breaks the day an asset is renamed.
+    --
+    -- "Looks like a program for this platform" has no one answer across OSes: a Windows asset always
+    -- carries ".exe", but a Linux release binary is conventionally bare -- no dot at all -- since a
+    -- release checksum/archive alongside it (checksums.txt, wxl-hub.tar.gz) is exactly what a
+    -- dotted name signals instead.
+    local is_candidate = ffi.os == "Windows"
+      and function(name) return name:lower():match("%.exe$") ~= nil end
+      or  function(name) return not name:find(".", 1, true) end
     local newest, url, size
     for _, rel in ipairs(json.decode(r.body)) do
       if not rel.draft and not rel.prerelease then
         newest = (tostring(rel.tag_name or ""):gsub("^v", ""))
         local exes = {}
         for _, a in ipairs(rel.assets or {}) do
-          if type(a.name) == "string" and a.name:lower():match("%.exe$") then
+          if type(a.name) == "string" and is_candidate(a.name) then
             exes[#exes + 1] = a
             if a.name:match(asset_pattern) then url, size = a.browser_download_url, a.size or 0 end
           end
@@ -125,14 +152,23 @@ local function work(repo, asset_pattern, bin, exe, verfile, have, progress_path)
     })
     if got.status ~= 200 then error(("the download answered %d"):format(got.status)) end
 
-    -- A PE or nothing. A proxy or a captive portal answering 200 with an HTML error page is the
-    -- realistic way this goes wrong, and installing that would leave an unstartable hub behind.
+    -- A real program for this OS, or nothing. A proxy or a captive portal answering 200 with an HTML
+    -- error page is the realistic way this goes wrong, and installing that would leave an
+    -- unstartable hub behind -- as would installing a real program built for the other OS, which
+    -- this same check catches too: PE's magic is "MZ", ELF's is the 4 bytes 0x7F 'E' 'L' 'F'. Without
+    -- this half of the check, ASSET matching only a Windows-named release asset for now (see its own
+    -- comment) means a Linux launcher checking an org that has only ever published Windows builds
+    -- would otherwise "successfully" install a Windows .exe as the Linux hub and then fail to run it
+    -- -- confirmed happening for real during the Linux port, 2026-08-29, against the upstream repo's
+    -- actual v1.0.11 release, before this half of the fix existed.
     local probe = io.open(tmp, "rb")
-    local magic = probe and probe:read(2) or nil
+    local magic = probe and probe:read(4) or nil
     if probe then probe:close() end
-    if magic ~= "MZ" then
+    local valid = ffi.os == "Windows" and magic and magic:sub(1, 2) == "MZ"
+               or ffi.os ~= "Windows" and magic == "\127ELF"
+    if not valid then
       uv.fs_unlink(tmp)
-      error("what came back is not a Windows program")
+      error("what came back is not a program for this platform")
     end
 
     say("Installing", 0, 0)
@@ -141,6 +177,8 @@ local function work(repo, asset_pattern, bin, exe, verfile, have, progress_path)
     uv.fs_unlink(exe)
     local moved, why = uv.fs_rename(tmp, exe)
     if not moved then error("cannot replace the hub: " .. tostring(why)) end
+    -- Windows has no such bit to set; renaming over an old hub.exe is already enough there.
+    if ffi.os ~= "Windows" then uv.fs_chmod(exe, tonumber("755", 8)) end
 
     local fd = io.open(verfile, "wb")
     if not fd then error("cannot record the installed version") end
@@ -170,7 +208,7 @@ end
 --- Everything the worker needs, in one place, so the path with a window and the path without one
 --- cannot end up disagreeing about what they are installing.
 local function work_args()
-  local progress = ((os.getenv("TEMP") or "."):gsub("[/\\]+$", "")) .. "/wxl-launcher.progress"
+  local progress = platform.paths.temp_dir() .. "/wxl-launcher.progress"
   -- `have` is empty rather than nil on a machine with nothing installed. A nil in the middle of an
   -- argument list truncates it, and the worker would be handed no progress path at all.
   return REPO, ASSET, release.bin, release.hub_exe, release.hub_ver, M.installed() or "", progress
@@ -301,7 +339,6 @@ end
 --- The window, and the handover.
 function M.with_window()
   local webview = require("ffi.webview")
-  local ffi     = require("ffi")
 
   local probe = uv.new_tcp()
   probe:bind("127.0.0.1", 0)
@@ -381,8 +418,7 @@ addEventListener('DOMContentLoaded', function () {
 
   -- Same reasoning as the application: a blocking download on a threadpool thread cannot be
   -- interrupted, and unwinding Lua around a live foreign state panics.
-  ffi.cdef [[ void ExitProcess(unsigned int code); ]]
-  ffi.C.ExitProcess(0)
+  platform.exit()
 end
 
 return M

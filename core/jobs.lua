@@ -11,8 +11,9 @@
   progress bar.
 ]]
 
-local uv   = require("uv")
-local json = require("deps.lua.json")
+local uv       = require("uv")
+local json     = require("deps.lua.json")
+local platform = require("core.platform")
 
 local M = {}
 
@@ -20,7 +21,7 @@ local jobs, order, seq = {}, {}, 0
 
 --- Where progress files go. Not the database: this is per-run scratch that nothing should outlive.
 local function scratch()
-  return (os.getenv("TEMP") or os.getenv("TMP") or "."):gsub("[/\\]+$", "")
+  return platform.paths.temp_dir()
 end
 
 local function now()

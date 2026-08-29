@@ -54,48 +54,11 @@ int  webview_return(webview_t w, const char *id, int status, const char *result)
 const webview_version_info_t *webview_version(void);
 ]]
 
-ffi.cdef [[
-int SetDllDirectoryA(const char *lpPathName);
-unsigned long GetCurrentDirectoryA(unsigned long nBufferLength, char *lpBuffer);
-void *LoadImageA(void *hInst, const char *name, unsigned int type,
-                 int cx, int cy, unsigned int fuLoad);
-intptr_t SendMessageA(void *hWnd, unsigned int Msg, uintptr_t wParam, intptr_t lParam);
-int ShowWindow(void *hWnd, int nCmdShow);
-uintptr_t SetClassLongPtrA(void *hWnd, int nIndex, intptr_t dwNewLong);
-]]
-
-ffi.cdef [[
-void *CreateSolidBrush(unsigned long color);
-]]
-
--- Window placement, for remembering where the window was.
---
--- GetWindowPlacement rather than GetWindowRect, and the difference matters: a maximised window's
--- rect is the whole screen, so saving that as the size would mean never getting a small window back.
--- The placement keeps the restored rectangle and the maximised state as two separate facts, which is
--- exactly the two facts worth storing.
-ffi.cdef [[
-typedef struct { long left, top, right, bottom; } WXL_RECT;
-typedef struct { long x, y; } WXL_POINT;
-typedef struct {
-  unsigned int length;
-  unsigned int flags;
-  unsigned int showCmd;
-  WXL_POINT ptMinPosition;
-  WXL_POINT ptMaxPosition;
-  WXL_RECT   rcNormalPosition;
-} WXL_WINDOWPLACEMENT;
-
-int GetWindowPlacement(void *hWnd, WXL_WINDOWPLACEMENT *lpwndpl);
-int SetWindowPlacement(void *hWnd, const WXL_WINDOWPLACEMENT *lpwndpl);
-]]
+local platform = require("core.platform")
 
 local M = {}
 
-local C          -- the loaded library, set by M.setup
-local kernel32 = ffi.load("kernel32")
-local user32   = ffi.load("user32")
-local gdi32    = ffi.load("gdi32")
+local C -- the loaded library, set by M.setup
 
 local ERRORS = {
   [-5] = "missing dependency (WebView2 runtime not installed?)",
@@ -113,32 +76,12 @@ local function check(rc, what)
   end
 end
 
-local function absolute(path)
-  path = path:gsub("/", "\\"):gsub("\\+$", "")
-  -- "C:\..." or a UNC "\\server\..." is already absolute; anything else is relative to the cwd.
-  if path:match("^%a:\\") or path:match("^\\\\") then return path end
-  local buf = ffi.new("char[520]")
-  local n = kernel32.GetCurrentDirectoryA(520, buf)
-  if n == 0 then error("webview: GetCurrentDirectory failed") end
-  return ffi.string(buf, n) .. "\\" .. path
-end
-
---- Point the loader at the directory holding webview.dll.
---
--- webview.dll resolves WebView2Loader.dll at runtime rather than through its import table, so that
--- directory has to be on the DLL search path for the WebView2 bootstrap to find
--- it.
---
--- Both paths below must be absolute, and that is not cosmetic: SetDllDirectory *removes the current
--- directory* from the search path. Passing it a relative path succeeds (it returns non-zero) and
--- then silently breaks every later relative load, including this one, with a bare
--- ERROR_MOD_NOT_FOUND that names the module it did find.
+--- Point the loader at the directory holding the webview library. What that involves (an absolute
+--- path and a DLL-search-directory call on Windows, nothing extra on Linux) is platform-specific;
+--- see core/platform/{windows,posix}.lua's `webview_library`.
 function M.setup(dir)
-  dir = absolute(dir or os.getenv("WXL_WEBVIEW_DIR") or "deps/webview")
-  if kernel32.SetDllDirectoryA(dir) == 0 then
-    error("webview: SetDllDirectory failed for " .. dir)
-  end
-  C = ffi.load(dir .. "\\webview.dll")
+  dir = dir or os.getenv("WXL_WEBVIEW_DIR") or "deps/webview"
+  C = ffi.load(platform.webview_library(dir))
   return M
 end
 
@@ -267,92 +210,37 @@ end
 -- Showing honours a remembered maximised state, because the placement was applied while the window
 -- was hidden and a hidden window cannot be maximised: SW_SHOW would put a full-screen window back at
 -- its restored size.
-function Window:hide() return self:_show(0) end   -- SW_HIDE
-function Window:show() return self:_show(self._maximised and 3 or 5) end   -- SW_SHOWMAXIMIZED / SW_SHOW
+function Window:hide() platform.window.hide(self:hwnd()); return self end
+function Window:show() platform.window.show(self:hwnd(), self._maximised); return self end
 
---- Where the window is, as something that can be written down and handed back later.
+--- Where the window is, as something that can be written down and handed back later. What's actually
+--- in the result is platform-specific (position isn't recoverable on Linux/GTK4 — see
+--- core/platform/posix.lua); callers should treat every field as optional.
 --
 -- Returns nil while the native handle does not exist yet, which is the case for a moment after
 -- creation.
 function Window:placement()
-  local hwnd = self:hwnd()
-  if hwnd == nil then return nil end
-
-  local wp = ffi.new("WXL_WINDOWPLACEMENT")
-  wp.length = ffi.sizeof("WXL_WINDOWPLACEMENT")
-  if user32.GetWindowPlacement(hwnd, wp) == 0 then return nil end
-
-  local r = wp.rcNormalPosition
-  return {
-    x = r.left, y = r.top,
-    w = r.right - r.left, h = r.bottom - r.top,
-    maximised = wp.showCmd == 3,        -- SW_SHOWMAXIMIZED
-  }
+  return platform.window.placement(self:hwnd())
 end
 
---- Put the window back where it was.
---
--- Applied with SW_HIDE so it only moves the window: the placement carries a show command, and
--- letting it through here would put the window on screen in the middle of the startup we spend
--- keeping it off. The maximised half is remembered for `show` to act on instead.
+--- Put the window back where it was. The maximised half is remembered for `show` to act on instead of
+--- being applied immediately, so a window restored during startup doesn't flash onto screen early.
 function Window:place(g)
-  local hwnd = self:hwnd()
-  if hwnd == nil or not g then return self end
-
-  local wp = ffi.new("WXL_WINDOWPLACEMENT")
-  wp.length = ffi.sizeof("WXL_WINDOWPLACEMENT")
-  wp.showCmd = 0                        -- SW_HIDE
-  wp.rcNormalPosition.left   = g.x
-  wp.rcNormalPosition.top    = g.y
-  wp.rcNormalPosition.right  = g.x + g.w
-  wp.rcNormalPosition.bottom = g.y + g.h
-  user32.SetWindowPlacement(hwnd, wp)
-
-  self._maximised = g.maximised and true or false
+  platform.window.place(self:hwnd(), g)
+  self._maximised = g and g.maximised and true or false
   return self
 end
 
-function Window:_show(cmd)
-  local hwnd = self:hwnd()
-  if hwnd ~= nil then user32.ShowWindow(hwnd, cmd) end
-  return self
-end
-
---- Paint the frame's own background, behind whatever the web view has not drawn.
---
--- The belt to the hiding above: dragging a resize faster than the view repaints exposes the window
--- class brush, and the stock one is white. COLORREF is 0x00BBGGRR, so the channels go in backwards.
+--- Paint the frame's own background, behind whatever the web view has not drawn. No-op on Linux — see
+--- core/platform/posix.lua.
 function Window:background(r, g, b)
-  local hwnd = self:hwnd()
-  if hwnd == nil then return self end
-  local GCLP_HBRBACKGROUND = -10
-  local brush = gdi32.CreateSolidBrush(b * 65536 + g * 256 + r)
-  if brush ~= nil then
-    user32.SetClassLongPtrA(hwnd, GCLP_HBRBACKGROUND, ffi.cast("intptr_t", brush))
-  end
+  platform.window.background(self:hwnd(), r, g, b)
   return self
 end
 
---- Set the window and taskbar icon from a .ico file.
---
--- Two sizes are loaded rather than one scaled: WM_SETICON takes a separate handle for the title bar
--- and for Alt-Tab/taskbar, and letting Windows downscale a 32px icon to 16px is what makes a title
--- bar look muddy. Handles live for the process, which is why they are never destroyed.
+--- Set the window and taskbar icon from a .ico file. No-op on Linux — see core/platform/posix.lua.
 function Window:icon(path)
-  local file = absolute(path)
-  local hwnd = self:hwnd()
-  if hwnd == nil then return self end
-
-  local IMAGE_ICON, LR_LOADFROMFILE = 1, 0x0010
-  local WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
-
-  -- LoadImageA lives in user32, not kernel32, despite sitting next to the file APIs in most docs.
-  for _, spec in ipairs { { ICON_BIG, 32 }, { ICON_SMALL, 16 } } do
-    local h = user32.LoadImageA(nil, file, IMAGE_ICON, spec[2], spec[2], LR_LOADFROMFILE)
-    if h ~= nil then
-      user32.SendMessageA(hwnd, WM_SETICON, spec[1], ffi.cast("intptr_t", h))
-    end
-  end
+  platform.window.icon(self:hwnd(), path)
   return self
 end
 

@@ -199,9 +199,19 @@ function M.serve(port, token, opts)
     local idx = flavour.index_at(boot.elapsed(), seed)
     local step, done, total = boot.phase()
     if idx == shown.idx and step == shown.step and done == shown.done then return res:nothing() end
+
+    local body = view.render("flavourprogress", { step = step, done = done, total = total })
+    -- The flavour line changes far less often than the step text driving this same poll (once per
+    -- flavour.INTERVAL_MS versus once per catalogue item), so it only rides along as an
+    -- out-of-band fragment on the polls where it actually changed, rather than being rebuilt every
+    -- time regardless — see splash.etlua's own comment on why that mattered.
+    if idx ~= shown.idx then
+      body = ('<div id="flavourline" hx-swap-oob="true">%s</div>%s')
+               :format(view.render("flavourline", { line = flavour.lines[idx] }), body)
+    end
+
     shown.idx, shown.step, shown.done = idx, step, done
-    res:html(view.render("flavour",
-                         { line = flavour.lines[idx], step = step, done = done, total = total }))
+    res:html(body)
   end)
 
   -- Registered here rather than in a module because more than one of them starts jobs, and the
@@ -395,6 +405,15 @@ function M.run()
   -- it reports at the three moments the answer can have changed: a document arrived, a drag or a
   -- resize came to rest, and the window lost focus, which is what happens on the way to closing it.
   win:init([[
+// Without this, a rejected promise's default console report is the unhelpful "[object Object]" —
+// true of every binding call in Window:bind, since a Lua error there is deliberately turned into a
+// rejection rather than left to unwind through C. Surfacing the real message/stack is what actually
+// found core/ui/geometry.lua's crash during the Linux port; kept because the next one won't announce
+// itself any louder than that did.
+addEventListener('unhandledrejection', function (e) {
+  var r = e.reason;
+  console.error('unhandled rejection: ' + (r && (r.stack || r.message || JSON.stringify(r)) || String(r)));
+});
 addEventListener('DOMContentLoaded', function () {
   var lit = function () { document.documentElement.classList.add('wxl-shown') };
   window.wxlReady ? wxlReady().then(lit, lit) : lit();
@@ -417,6 +436,18 @@ addEventListener('DOMContentLoaded', function () {
   if not require("core.base.server").wait(port) then
     print("the server did not come up in time, showing whatever the browser makes of that")
   end
+
+  -- GTK4 only, and not cosmetic: gtk_window_set_default_size() (what webview's GTK backend calls
+  -- for a plain width/height, since GTK4 dropped gtk_window_resize() entirely) only ever takes
+  -- effect the next time a window is *shown* -- confirmed the hard way this session, testing every
+  -- other order (re-asserting the size synchronously in the wxlReady handler, from a GLib idle
+  -- callback so GTK's own layout pass runs first, from a fresh hide/show cycle) and finding every
+  -- one still landed at GTK's own tiny default once the window had already been shown once before.
+  -- Windows has no such restriction: WebView2 can resize a window that is already visible, which is
+  -- why staying hidden until wxlReady fires (right below, unchanged) works fine there and is what
+  -- actually avoids a flash of unstyled content. On GTK4 the size has to be locked in at *this*
+  -- show call, before the page starts loading, or it never applies at all.
+  if ffi.os ~= "Windows" then win:show() end
 
   win:navigate(("http://127.0.0.1:%d/?token=%s"):format(port, token))
   print(("navigating to 127.0.0.1:%d"):format(port))
@@ -445,8 +476,7 @@ addEventListener('DOMContentLoaded', function () {
   --
   -- Nothing is lost by it: the database is committed per statement, and the only casualty is a
   -- partial file in TEMP that the next install overwrites anyway.
-  ffi.cdef [[ void ExitProcess(unsigned int code); ]]
-  ffi.C.ExitProcess(0)
+  require("core.platform").exit()
 end
 
 return M

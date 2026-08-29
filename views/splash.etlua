@@ -11,13 +11,22 @@
   <div class="spinner"></div>
   <div class="name">Warcraft<em>XL</em></div>
 
-  <div id="flavour"><%- render("flavour",
-       { line = line, step = step, done = done, total = total }) %></div>
+  <div id="flavour">
+    <div id="flavourline"><%- render("flavourline", { line = line }) %></div>
+    <div id="flavourprogress"><%- render("flavourprogress",
+         { step = step, done = done, total = total }) %></div>
+  </div>
 </div>
 
-<!-- Polls until boot lands. While loading the endpoint returns a fresh flavour line; once ready it
-     answers with HX-Redirect and the browser leaves on its own. -->
+<!-- Polls until boot lands. While loading, the endpoint returns a fresh step/progress fragment for
+     the normal (in-band) swap target below, plus — only on the polls where the flavour line
+     actually changed — an out-of-band fragment for #flavourline. Split from one combined fragment
+     because the line changes on a much slower cadence (flavour.INTERVAL_MS) than the step text does
+     (once per catalogue item as the boot worker reads it), and swapping them together meant htmx
+     tore down and rebuilt the line's DOM node on every one of those faster updates even though its
+     own text hadn't changed — which read as the sentence flickering, not as it updating. Once ready
+     it answers with HX-Redirect and the browser leaves on its own. -->
 <div hx-get="/boot/status"
      hx-trigger="load delay:200ms, every 400ms"
-     hx-target="#flavour"
+     hx-target="#flavourprogress"
      hx-swap="innerHTML"></div>

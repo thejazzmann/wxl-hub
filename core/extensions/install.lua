@@ -10,9 +10,10 @@
   and only then swapped in. An install that fails half way leaves the previous one exactly as it was.
 ]]
 
-local uv    = require("uv")
-local jobs  = require("core.jobs")
-local db    = require("core.base.db")
+local uv       = require("uv")
+local jobs     = require("core.jobs")
+local db       = require("core.base.db")
+local platform = require("core.platform")
 
 local M = {}
 
@@ -57,12 +58,17 @@ local function worker(args_json, progress_path)
     uv.fs_rmdir(dir)
   end
 
+  -- A leading "/" has to survive into the first accumulated segment, or every mkdir happens
+  -- relative to the cwd instead of at the real absolute path -- see the identical fix and fuller
+  -- explanation in core/launcher.lua's own mkdirs, added the same session after finding a stray
+  -- directory tree this exact bug shape left behind elsewhere in the codebase.
   local function mkdirs(dir)
-    local so_far = ""
+    local so_far = dir:match("^[/\\]") and "/" or ""
     for part in dir:gmatch("[^/\\]+") do
-      so_far = so_far == "" and part or (so_far .. "/" .. part)
+      so_far = so_far .. part .. "/"
+      local d = so_far:gsub("/$", "")
       -- The first segment of an absolute Windows path is the drive, which cannot be created.
-      if not so_far:match("^%a:$") then uv.fs_mkdir(so_far, tonumber("755", 8)) end
+      if not d:match("^%a:$") then uv.fs_mkdir(d, tonumber("755", 8)) end
     end
   end
 
@@ -217,7 +223,7 @@ local function worker(args_json, progress_path)
 end
 
 local function scratch()
-  return (os.getenv("TEMP") or os.getenv("TMP") or "."):gsub("[/\\]+$", "")
+  return platform.paths.temp_dir()
 end
 
 --- Queue an install. `row` is a catalogue row; `client` the validated client folder.

@@ -10,10 +10,11 @@
   is the cold path: first run, expired cache, or no network.
 ]]
 
-local uv    = require("uv")
-local json  = require("deps.lua.json")
-local cache = require("core.base.cache")
-local news  = require("core.extensions.news")
+local uv       = require("uv")
+local json     = require("deps.lua.json")
+local cache    = require("core.base.cache")
+local news     = require("core.extensions.news")
+local platform = require("core.platform")
 
 local TOPIC     = "wxl-modules"
 local CORE_REPO = "WarcraftXL/wxl-core"
@@ -45,8 +46,7 @@ local M = {
 }
 
 -- Where the worker writes what it is doing. The splash reads it; nothing else does.
-local PROGRESS = ((os.getenv("TEMP") or os.getenv("TMP") or "."):gsub("[/\\]+$", ""))
-                 .. "/wxl-boot.progress"
+local PROGRESS = platform.paths.temp_dir() .. "/wxl-boot.progress"
 
 local function step(s)
   M.steps[#M.steps + 1] = s
